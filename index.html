@@ -198,6 +198,22 @@ canvas{display:block}
     }
   }
 
+  // Now and then one star, never two at once, flashes as a small cross and fades
+  const EVERY = 2.6, FLASH = 1.3;          // seconds
+  const isStar = n => noise(n) > .987;
+  const STARS = Array.from({ length: COLS * ROWS }, (_, n) => n).filter(isStar);
+  function glint(t) {
+    const turn = Math.floor(t / EVERY), glow = Math.sin(Math.PI * clamp((t - turn * EVERY) / FLASH)) ** 2;
+    if (glow < .02) return;
+    const n = STARS[Math.floor(noise(turn + .3) * STARS.length)], x = n % COLS, y = Math.floor(n / COLS);
+    for (const [dx, dy, c, a] of [[0, 0, "*", 1], [-1, 0, "-", .6], [1, 0, "-", .6], [0, -1, "|", .6], [0, 1, "|", .6]]) {
+      const cx = x + dx, cy = y + dy;
+      if (cx < 0 || cx >= COLS || cy < 0 || cy >= ROWS || depth[cy * COLS + cx] > -1e8) continue;
+      out.fillStyle = `rgba(225,238,255,${glow * a})`;
+      out.fillText(c, cx * cw, cy * ch);
+    }
+  }
+
   let cw = 0, ch = 0;
   function resize() {
     cw = Math.min((innerWidth - 24) / COLS, (innerHeight - 32) / ROWS * CHAR, 10);
@@ -216,7 +232,7 @@ canvas{display:block}
     for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
       const n = y * COLS + x, z = depth[n];
       if (z < -1e8) {
-        if (noise(n) > .987) {
+        if (isStar(n)) {
           out.fillStyle = `rgba(169,202,245,${.3 + .3 * Math.sin(t * 1.5 + n)})`;
           out.fillText(noise(n + .5) > .6 ? "*" : ".", x * cw, y * ch);
         }
@@ -232,6 +248,7 @@ canvas{display:block}
       out.fillStyle = `rgb(${Math.min(255, r * tone) | 0},${Math.min(255, g * tone) | 0},${Math.min(255, b * tone) | 0})`;
       out.fillText(RAMP[Math.max(1, Math.min(9, Math.floor(bright ** .75 * 10)))], x * cw, y * ch);
     }
+    if (!still) glint(t);
   }
 
   const END = 60; // any moment with everything open
