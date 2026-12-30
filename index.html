@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<title>Un ramo de lirios</title>
+<title>Un ramo de lirios en 3D</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
 *{box-sizing:border-box}
@@ -17,125 +17,184 @@ canvas{display:block}
 </style>
 </head>
 <body>
-<button id="ramo" aria-label="Ramo de lirios rosas y azules hecho con caracteres. Toca para que vuelva a florecer.">
+<button id="ramo" aria-label="Ramo de lirios rosas y azules en 3D hecho con caracteres. Toca para que vuelva a florecer.">
   <canvas id="lienzo"></canvas>
 </button>
 <script>
 {
-  // The bouquet is drawn with normal shapes on a tiny hidden canvas (one pixel
-  // per character) and every pixel is then printed as a coloured character.
+  // Every surface of the bouquet is a cloud of points with a normal and a
+  // colour. Each frame the points are rotated and projected onto a grid of
+  // characters; the nearest point wins the cell (z-buffer) and the light it
+  // receives decides which character is printed.
   const RAMP = " .:-=+*#%@";
-  const COLS = 112, W = 100, H = 128;       // drawing units
-  const CHAR = 0.6;                        // width / height of a character
+  const COLS = 112, CHAR = 0.6;            // CHAR: width / height of a character
+  const W = 100, H = 128;                  // drawing units; the ribbon is at (0, 0, 0)
   const ROWS = Math.round(COLS * H / W * CHAR);
+  const TURN = 12;                         // seconds per full turn
+  const TILT = 0.3, CAMERA = 260, CENTER = 29;
 
   const view = document.getElementById("lienzo"), out = view.getContext("2d");
-  const small = document.createElement("canvas");
-  small.width = COLS; small.height = ROWS;
-  const g = small.getContext("2d", { willReadFrequently: true });
   const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   const clamp = v => Math.max(0, Math.min(1, v));
   const ease = v => 1 - (1 - clamp(v)) ** 3;
   // Seeded, so the stars are always the same.
   const noise = n => { const s = Math.sin(n * 127.1) * 43758.5453; return s - Math.floor(s); };
-
-  // x, y, radius, turn, seconds until it opens, pink (0) or blue (1). Back to front.
-  const LILIES = [
-    [50, 21, 21, -.52, 2.0, 0], [21, 36, 20, .1, 2.4, 1], [79, 36, 20, -.1, 2.8, 1],
-    [31, 64, 19, -.35, 3.3, 0], [70, 64, 19, .35, 3.7, 0], [50, 47, 19, .52, 4.2, 1],
-  ];
-  // Petal colours from the centre to the tip, and the line along the middle
-  const TINTS = [
-    ["#6d0f36", "#e2487f", "#ff8fb2", "#ffd3df", "#a01f50"],
-    ["#1b3f8f", "#4a86ea", "#8dbbff", "#dcebff", "#2a5cb8"],
-  ];
-  const LEAVES = [[6, 42, -2.5], [94, 42, -0.65], [34, 12, -1.95], [68, 12, -1.15]];
-  const TIE = [50, 103];
-
-  const petal = (len, wide) => {
-    g.beginPath(); g.moveTo(0, 0);
-    g.bezierCurveTo(len * .25, -wide, len * .7, -wide, len, 0);
-    g.bezierCurveTo(len * .7, wide, len * .25, wide, 0, 0);
+  const unit = v => { const l = Math.hypot(...v) || 1; return v.map(a => a / l); };
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const mix = (stops, u) => {
+    const p = clamp(u) * (stops.length - 1), i = Math.min(stops.length - 2, Math.floor(p));
+    return stops[i].map((a, k) => a + (stops[i + 1][k] - a) * (p - i));
   };
 
-  function lily(x, y, r, turn, open, tint) {
-    if (open <= 0) return;
-    g.save(); g.translate(x, y); g.scale(1, .92); g.rotate(turn);
-    for (const layer of [0, 1]) for (let i = 0; i < 3; i++) {
-      g.save(); g.rotate((i * 2 + layer) * Math.PI / 3);
-      const len = r * open, wide = r * (layer ? .27 : .22) * (.35 + .65 * open);
-      const c = g.createLinearGradient(0, 0, len, 0);
-      [0, .3, .7, 1].forEach((at, k) => c.addColorStop(at, tint[k]));
-      petal(len, wide); g.lineWidth = 3.2; g.strokeStyle = "#000"; g.stroke();
-      g.fillStyle = c; g.fill();
-      g.beginPath(); g.moveTo(len * .1, 0); g.lineTo(len * .8, 0);
-      g.lineWidth = .8; g.strokeStyle = tint[4]; g.stroke();
-      g.restore();
+  // Clouds are flat arrays: x y z, normal x y z, r g b
+  const STEP = 9;
+  function surface(cloud, nu, nv, at, colour) {
+    const e = 1e-3;
+    for (let i = 0; i <= nu; i++) for (let j = 0; j <= nv; j++) {
+      const u = i / nu, v = j / nv, p = at(u, v), a = at(u + e, v), b = at(u, v + e);
+      const n = unit(cross(a.map((c, k) => c - p[k]), b.map((c, k) => c - p[k])));
+      cloud.push(...p, ...n, ...colour(u, v));
     }
-    const s = clamp((open - .6) / .4);
-    for (let i = 0; i < 6 && s; i++) {
-      const a = i * Math.PI / 3 + .5, d = r * .42 * s;
-      g.beginPath(); g.moveTo(0, 0); g.lineTo(Math.cos(a) * d, Math.sin(a) * d);
-      g.lineWidth = .7; g.strokeStyle = "#d9f0a8"; g.stroke();
-      g.beginPath(); g.arc(Math.cos(a) * d, Math.sin(a) * d, 1.25, 0, 7);
-      g.fillStyle = "#ff9a2e"; g.fill();
-    }
-    g.restore();
   }
 
-  function shape(points, fill) {
-    g.beginPath(); points.forEach(([x, y]) => g.lineTo(x, y)); g.closePath();
-    g.fillStyle = fill; g.fill();
+  // One lily of radius 1 facing up, from bud (0) to open (1)
+  const PINK = [[150, 30, 80], [235, 80, 135], [255, 135, 175], [255, 205, 220]];
+  const BLUE = [[30, 70, 160], [70, 130, 240], [130, 180, 255], [215, 232, 255]];
+  function lily(open, tint) {
+    const cloud = [], s = clamp((open - .5) * 2);
+    for (let k = 0; k < 6; k++) {
+      const a = k * Math.PI / 3, c = Math.cos(a), d = Math.sin(a), inner = k % 2;
+      surface(cloud, 28, 12, (u, v) => {
+        const side = v * 2 - 1;
+        // The petal rises like a trumpet and its tip curls back when open
+        const out = .05 + u * (.12 + .83 * open) * (.8 + .2 * u);
+        const up = (1 - open) * u * .95 + open * .3 * Math.sin(u * 2.5) + inner * .08;
+        const wide = (inner ? .21 : .17) * (.4 + .6 * open) * Math.sin(Math.PI * u ** .75) ** .8 * side;
+        const y = up + Math.abs(side) ** 2 * .05 * open;
+        return [c * out - d * wide, y, d * out + c * wide];
+      }, (u, v) => {
+        const rim = Math.abs(v - .5);
+        const line = rim > .42 ? .4 : rim < .06 && u < .8 ? .72 : 1;
+        return mix(tint, u).map(x => x * line);
+      });
+      if (s) {
+        const b = a + .5, x = Math.cos(b), z = Math.sin(b);
+        for (let i = 0; i <= 14; i++) {
+          const u = i / 14, tip = u > .85;
+          const col = tip ? [255, 145, 30] : [215, 240, 160];
+          for (const w of tip ? [-.035, 0, .035] : [0])
+            cloud.push(x * u * .36 * s - z * w, .08 + u * .42 * s, z * u * .36 * s + x * w, 0, 1, 0, ...col);
+        }
+      }
+    }
+    return Float32Array.from(cloud);
+  }
+  const STAGES = 24;
+  const BLOOMS = [PINK, BLUE].map(t => Array.from({ length: STAGES + 1 }, (_, i) => lily(i / STAGES, t)));
+
+  // Around the bouquet: angle, distance to the axis, height, how far it looks up, radius, opens at, pink (0) or blue (1)
+  const LILIES = [];
+  for (let i = 0; i < 4; i++) LILIES.push([i * Math.PI / 2 + .3, 13, 61, .62, 20, 2 + i * .3, i % 2]);
+  for (let i = 0; i < 5; i++) LILIES.push([i * Math.PI * 2 / 5 + 1, 26, 36, .35, 22, 3.2 + i * .25, i % 2]);
+
+  const place = ([a, far, y, look]) => ({
+    at: [Math.cos(a) * far, y, Math.sin(a) * far],
+    dir: [Math.cos(a) * Math.cos(look), Math.sin(look), Math.sin(a) * Math.cos(look)],
+  });
+
+  const greens = [], paper = [], ribbon = [], cut = [];
+  const tube = (cloud, from, to, bend, r, n, colour) => surface(cloud, n, 7, (u, v) => {
+    const a = v * Math.PI * 2, k = u ** bend;
+    return [from[0] + (to[0] - from[0]) * k + Math.cos(a) * r, from[1] + (to[1] - from[1]) * u, from[2] + (to[2] - from[2]) * k + Math.sin(a) * r];
+  }, () => colour);
+  for (const l of LILIES) tube(greens, [0, 0, 0], place(l).at, 1.4, .8, 70, [95, 185, 100]);
+  for (let i = 0; i < 8; i++) {
+    const a = i * Math.PI / 4 + .3, high = i % 2, c = Math.cos(a), d = Math.sin(a);
+    surface(greens, 44, 10, (u, v) => {
+      const s = (v * 2 - 1) * 4.6 * Math.sin(Math.PI * u ** .8);
+      const far = 12 + u * (high ? 22 : 30), y = 22 + (high ? 46 : 20) * Math.sin(u * 1.75);
+      return [c * far - d * s, y + Math.abs(s) * .3, d * far + c * s];
+    }, (u, v) => Math.abs(v - .5) < .08 ? [170, 225, 150] : [70, 160, 85]);
+  }
+  for (let i = 0; i < 9; i++) {
+    const a = i * Math.PI * 2 / 9, r = i % 2 ? 9 : 6;
+    tube(cut, [Math.cos(a) * 2, 0, Math.sin(a) * 2], [Math.cos(a + .5) * r, -24, Math.sin(a + .5) * r], 1, .8, 30, i % 2 ? [90, 170, 95] : [135, 205, 125]);
+  }
+  // Pleated white paper, so that the blue lilies stand out
+  surface(paper, 48, 240, (u, v) => {
+    const a = v * Math.PI * 2, fold = Math.cos(a * 9);
+    const r = 2.6 + 22 * u ** .85 * (1 + .07 * fold);
+    return [Math.cos(a) * r, u * (27 + 3.5 * fold), Math.sin(a) * r];
+  }, u => u > .93 ? [250, 240, 245] : [205, 192, 202]);
+  // Ribbon: knot around the stems, two loops and two tails
+  surface(ribbon, 6, 40, (u, v) => {
+    const a = v * Math.PI * 2;
+    return [Math.cos(a) * 3.8, u * 5 - 2.5, Math.sin(a) * 3.8];
+  }, () => [255, 150, 185]);
+  for (const side of [-1, 1]) {
+    surface(ribbon, 40, 7, (u, v) => {
+      const a = u * Math.PI * 2;
+      return [side * (6.5 - 6.5 * Math.cos(a)), Math.sin(a) * 4.2 + 1, 5 + (v - .5) * 4 + Math.sin(a / 2) * 1.5];
+    }, () => [255, 160, 192]);
+    surface(ribbon, 26, 6, (u, v) => [side * (1 + u * 9 + (v - .5) * 4), -u * 17, 5 + Math.sin(u * 5) * 1.6],
+      () => [240, 115, 160]);
+  }
+  surface(ribbon, 8, 8, (u, v) => {
+    const a = u * Math.PI, b = v * Math.PI * 2;
+    return [Math.sin(a) * Math.cos(b) * 2.4, Math.cos(a) * 2.4, 5.6 + Math.sin(a) * Math.sin(b) * 2.4];
+  }, () => [255, 225, 235]);
+  const GREENS = Float32Array.from(greens), PAPER = Float32Array.from(paper);
+  const RIBBON = Float32Array.from(ribbon), CUT = Float32Array.from(cut);
+
+  const depth = new Float32Array(COLS * ROWS), light = new Float32Array(COLS * ROWS);
+  const colour = new Uint8Array(COLS * ROWS * 3);
+  const SUN = unit([-.45, .6, .75]);       // fixed to the viewer, so the light slides over the petals
+  const ct = Math.cos(TILT), st = Math.sin(TILT);
+
+  // Draws a cloud: scaled by size, turned so that its "up" is dir, and moved to at
+  function draw(cloud, spin, size = 1, at = [0, 0, 0], dir = [0, 1, 0]) {
+    const cs = Math.cos(spin), sn = Math.sin(spin);
+    const side = dir[1] > .999 ? [1, 0, 0] : unit(cross([0, 1, 0], dir)), front = cross(side, dir);
+    // Columns of the full rotation: object axes -> bouquet turn -> camera tilt
+    const m = [side, dir, front].map(([x, y, z]) => {
+      const x1 = x * cs + z * sn, z1 = z * cs - x * sn;
+      return [x1, y * ct - z1 * st, y * st + z1 * ct];
+    });
+    const [ax, ay, az] = at, ox = ax * cs + az * sn, oz1 = az * cs - ax * sn, oy1 = ay - CENTER;
+    const oy = oy1 * ct - oz1 * st, oz = oy1 * st + oz1 * ct;
+    const [A, B, C] = m;
+    for (let i = 0; i < cloud.length; i += STEP) {
+      const px = cloud[i] * size, py = cloud[i + 1] * size, pz = cloud[i + 2] * size;
+      const z = A[2] * px + B[2] * py + C[2] * pz + oz, k = CAMERA / (CAMERA - z);
+      const col = Math.round(((A[0] * px + B[0] * py + C[0] * pz + ox) * k / W + .5) * COLS - .5);
+      const row = Math.round((.5 - (A[1] * px + B[1] * py + C[1] * pz + oy) * k / H) * ROWS - .5);
+      if (col < 0 || col >= COLS || row < 0 || row >= ROWS) continue;
+      const n = row * COLS + col;
+      if (z <= depth[n]) continue;
+      depth[n] = z;
+      const nx = cloud[i + 3], ny = cloud[i + 4], nz = cloud[i + 5];
+      const face = A[2] * nx + B[2] * ny + C[2] * nz < 0 ? -1 : 1;   // surfaces have two sides
+      const lit = face * ((A[0] * nx + B[0] * ny + C[0] * nz) * SUN[0] + (A[1] * nx + B[1] * ny + C[1] * nz) * SUN[1]
+        + (A[2] * nx + B[2] * ny + C[2] * nz) * SUN[2]);
+      light[n] = .62 + .45 * Math.max(0, lit);
+      colour[n * 3] = cloud[i + 6]; colour[n * 3 + 1] = cloud[i + 7]; colour[n * 3 + 2] = cloud[i + 8];
+    }
   }
 
   function scene(t) {
-    g.setTransform(1, 0, 0, 1, 0, 0);
-    g.fillStyle = "#000"; g.fillRect(0, 0, COLS, ROWS);
-    g.setTransform(COLS / W, 0, 0, ROWS / H, 0, 0);
-    const grow = ease(t / 2.2), wind = still ? 0 : Math.sin(t * 1.1);
-    const sway = y => wind * .9 * (TIE[1] - y) / 90;
-
-    // Stems below the ribbon
-    for (let i = -3; i <= 3; i++) {
-      g.beginPath(); g.moveTo(50 + i, 103); g.lineTo(50 + i * 3.6, 103 + 21 * grow);
-      g.lineWidth = 1.5; g.strokeStyle = i % 2 ? "#4f9a55" : "#7cc47a"; g.stroke();
-    }
-    for (const [x, y, a] of LEAVES) {
-      const k = ease((t - 1) / 1.8); if (!k) continue;
-      const lx = TIE[0] + (x - TIE[0]) * .62, ly = TIE[1] + (y - TIE[1]) * .7;
-      g.save(); g.translate(lx + sway(ly), ly); g.rotate(a);
-      petal(27 * k, 5.5 * k); g.fillStyle = "#3f8a4a"; g.fill();
-      g.beginPath(); g.moveTo(0, 0); g.lineTo(24 * k, 0); g.lineWidth = .8; g.strokeStyle = "#a5dc97"; g.stroke();
-      g.restore();
-    }
-    for (const [x, y] of LILIES) {
-      g.beginPath(); g.moveTo(...TIE);
-      g.quadraticCurveTo(50 + (x - 50) * .3, 70, TIE[0] + (x + sway(y) - TIE[0]) * grow, TIE[1] + (y - TIE[1]) * grow);
-      g.lineWidth = 1.5; g.strokeStyle = "#5fae62"; g.stroke();
-    }
-    // White paper, so that the blue lilies stand out
-    const p = ease((t - .4) / 1.6), top = 103 - 33 * p, half = 34 * p;
-    shape([[50, 106], [50 - half, top], [50 - half * .45, top + 9 * p], [50, top + 2], [50 + half * .45, top + 9 * p], [50 + half, top]], "#8d7f8c");
-    shape([[50, 106], [50 - half, top], [50 - half * .5, top + 8 * p]], "#d9ccd4");
-    shape([[50, 106], [50 + half, top], [50 + half * .5, top + 8 * p]], "#f3e9ee");
-    g.lineWidth = .9; g.strokeStyle = "#5c505a";
-    for (const k of [-.5, 0, .5]) { g.beginPath(); g.moveTo(50, 105); g.lineTo(50 + half * k, top + 9 * p); g.stroke(); }
-
-    for (const [x, y, r, turn, at, tint] of LILIES)
-      lily(x + sway(y), y, r, turn + wind * .025, ease((t - at) / 1.7), TINTS[tint]);
-
-    // Ribbon
-    const b = ease((t - 1.6) / 1);
-    if (b) {
-      for (const side of [-1, 1]) {
-        g.save(); g.translate(...TIE); g.scale(side, 1);
-        g.beginPath(); g.ellipse(7 * b, -1, 6.5 * b, 3.6 * b, -.3, 0, 7); g.fillStyle = "#ff9dbb"; g.fill();
-        g.beginPath(); g.ellipse(7.4 * b, -1, 3 * b, 1.2 * b, -.3, 0, 7); g.fillStyle = "#6d1c3a"; g.fill();
-        shape([[1, 1], [9 * b, 15 * b], [12.5 * b, 13 * b]], "#f27fa5");
-        g.restore();
-      }
-      g.beginPath(); g.arc(...TIE, 2.6, 0, 7); g.fillStyle = "#ffe0ea"; g.fill();
+    depth.fill(-1e9);
+    const spin = t / TURN * Math.PI * 2;
+    const grow = ease(t / 2.2);
+    if (grow > .02) { draw(GREENS, spin, grow); draw(CUT, spin, grow); }
+    const p = ease((t - .4) / 1.6), b = ease((t - 1.6) / 1);
+    if (p) draw(PAPER, spin, p);
+    if (b) draw(RIBBON, spin, b);
+    for (const l of LILIES) {
+      const open = ease((t - l[5] + .8) / 2.4);
+      if (!open) continue;
+      const { at, dir } = place(l);
+      draw(BLOOMS[l[6]][Math.round(open * STAGES)], spin, l[4] * Math.min(1, .3 + open), at.map(v => v * grow), dir);
     }
   }
 
@@ -153,30 +212,32 @@ canvas{display:block}
 
   function print(t) {
     scene(t);
-    const px = g.getImageData(0, 0, COLS, ROWS).data;
     out.clearRect(0, 0, view.width, view.height);
     for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
-      const n = y * COLS + x, r = px[n * 4], gr = px[n * 4 + 1], b = px[n * 4 + 2];
-      const light = (r * .35 + gr * .45 + b * .2) / 255;
-      const c = RAMP[Math.min(9, Math.floor(light ** .75 * 10))];
-      if (light < .03) {
+      const n = y * COLS + x, z = depth[n];
+      if (z < -1e8) {
         if (noise(n) > .987) {
-          const glow = .3 + .3 * Math.sin(t * 1.5 + n);
-          out.fillStyle = `rgba(169,202,245,${glow})`;
+          out.fillStyle = `rgba(169,202,245,${.3 + .3 * Math.sin(t * 1.5 + n)})`;
           out.fillText(noise(n + .5) > .6 ? "*" : ".", x * cw, y * ch);
         }
-      } else if (c !== " ") {
-        const k = Math.min(1.45, 255 / Math.max(r, gr, b));
-        out.fillStyle = `rgb(${r * k | 0},${gr * k | 0},${b * k | 0})`;
-        out.fillText(c, x * cw, y * ch);
+        continue;
       }
+      // A cell just behind the edge of something nearer is in its shadow: this
+      // draws the outline that separates one petal from the next.
+      const near = Math.max(x ? depth[n - 1] : z, x < COLS - 1 ? depth[n + 1] : z, y ? depth[n - COLS] : z, y < ROWS - 1 ? depth[n + COLS] : z);
+      const l = light[n] * (near - z > 3 ? .3 : 1);
+      const r = colour[n * 3], g = colour[n * 3 + 1], b = colour[n * 3 + 2];
+      const bright = clamp((r * .35 + g * .45 + b * .2) / 255 * l);
+      const tone = Math.min(1.1, .35 + .75 * l);
+      out.fillStyle = `rgb(${Math.min(255, r * tone) | 0},${Math.min(255, g * tone) | 0},${Math.min(255, b * tone) | 0})`;
+      out.fillText(RAMP[Math.max(1, Math.min(9, Math.floor(bright ** .75 * 10)))], x * cw, y * ch);
     }
   }
 
   const END = 60; // any moment with everything open
   let start = performance.now(), last = 0;
   function frame(now) {
-    if (now - last > 40) { last = now; print((now - start) / 1000); }
+    if (now - last > 30) { last = now; print((now - start) / 1000); }
     requestAnimationFrame(frame);
   }
   resize();
